@@ -1324,6 +1324,11 @@ const Subject_1 = __webpack_require__(/*! ./Subject */ "./src/Subject.ts");
 class Input extends Subject_1.default {
     constructor(canvas) {
         super();
+        this.pointers = new Map();
+        this.mode = 'idle';
+        this.drawPointerId = null;
+        this.drawStart = null;
+        this.panStart = null;
         this.drawInput = () => { };
         this.getInputLine = () => { };
         this.canvas = canvas;
@@ -1332,61 +1337,115 @@ class Input extends Subject_1.default {
             delta: Vec_1.default(0, 0),
             position: Vec_1.default(0, 0)
         };
-        canvas.addEventListener("mousedown", this.handleMouseDown.bind(this));
+        canvas.addEventListener('pointerdown', this.handlePointerDown.bind(this));
+        canvas.addEventListener('pointermove', this.handlePointerMove.bind(this));
+        canvas.addEventListener('pointerup', e => this.handlePointerEnd(e, false));
+        canvas.addEventListener('pointercancel', e => this.handlePointerEnd(e, true));
+        // Stop long-press from opening the context menu / callout on touch devices.
+        canvas.addEventListener('contextmenu', e => {
+            if (this.pointers.size > 0)
+                e.preventDefault();
+        });
     }
-    handleMouseDown(event) {
-        if (event.shiftKey) {
-            this.beginViewDrag(Vec_1.default(event.offsetX, event.offsetY));
+    /** Position of a pointer relative to the canvas drawing area. */
+    localPos(event) {
+        let rect = this.canvas.getBoundingClientRect();
+        return Vec_1.default(event.clientX - rect.left - this.canvas.clientLeft, event.clientY - rect.top - this.canvas.clientTop);
+    }
+    /** Midpoint of the first (up to) two active pointers. */
+    focus() {
+        let pts = Array.from(this.pointers.values()).slice(0, 2);
+        if (pts.length === 1)
+            return pts[0];
+        return pts[0].plus(pts[1]).times(0.5);
+    }
+    handlePointerDown(event) {
+        if (this.pointers.size >= 2)
+            return; // ignore 3rd+ fingers
+        event.preventDefault(); // no text selection / highlight while dragging
+        try {
+            this.canvas.setPointerCapture(event.pointerId);
         }
-        else {
-            this.beginVectorDraw(Vec_1.default(event.offsetX, event.offsetY));
+        catch (e) { }
+        let pos = this.localPos(event);
+        this.pointers.set(event.pointerId, pos);
+        if (this.pointers.size === 1 && this.mode === 'idle') {
+            if (event.shiftKey) {
+                this.beginViewDrag();
+            }
+            else {
+                this.beginVectorDraw(event.pointerId, pos);
+            }
+        }
+        else if (this.pointers.size === 2 && event.pointerType !== 'mouse') {
+            // Second finger: switch to panning.
+            if (this.mode === 'draw')
+                this.cancelVectorDraw();
+            if (this.mode === 'pan')
+                this.endViewDrag();
+            this.beginViewDrag();
         }
     }
-    beginViewDrag(startVec) {
-        let canvas = this.canvas;
-        let camera = this.camera;
-        let moveHandle = event => {
-            this.camera.delta = Vec_1.default(event.offsetX, event.offsetY).minus(startVec);
+    handlePointerMove(event) {
+        if (!this.pointers.has(event.pointerId))
+            return;
+        event.preventDefault();
+        let pos = this.localPos(event);
+        this.pointers.set(event.pointerId, pos);
+        if (this.mode === 'draw' && event.pointerId === this.drawPointerId) {
+            let end = pos.minus(this.camera.position);
+            this.emit({
+                inputArrow: { start: this.drawStart, delta: end.minus(this.drawStart) }
+            });
+        }
+        else if (this.mode === 'pan') {
+            this.camera.delta = this.focus().minus(this.panStart);
             this.emit({ cameraUpdate: this.camera.position.plus(this.camera.delta) });
-        };
-        canvas.addEventListener('mousemove', moveHandle);
-        let upHandle = event => {
-            camera.position = camera.delta.plus(camera.position);
-            camera.delta = Vec_1.default();
-            canvas.removeEventListener('mousemove', moveHandle);
-            canvas.removeEventListener('mouseup', upHandle);
-        };
-        canvas.addEventListener('mouseup', upHandle);
+        }
     }
-    beginVectorDraw(startVec) {
-        let canvas = this.canvas;
-        startVec = startVec.minus(this.camera.position); // Correct for camera placement
-        let moveHandle = event => {
-            let end = Vec_1.default(event.offsetX, event.offsetY);
-            end = end.minus(this.camera.position);
-            this.emit({
-                inputArrow: {
-                    start: startVec, delta: end.minus(startVec)
-                }
-            });
-        };
-        canvas.addEventListener('mousemove', moveHandle);
-        let upHandle = event => {
-            let end = Vec_1.default(event.offsetX, event.offsetY);
-            end = end.minus(this.camera.position);
-            this.drawInput = () => { };
-            this.getInputLine = () => { };
-            let delta = end.minus(startVec);
-            this.emit({
-                newProjectileArrow: {
-                    start: startVec,
-                    delta
-                }
-            });
-            canvas.removeEventListener('mousemove', moveHandle);
-            canvas.removeEventListener('mouseup', upHandle);
-        };
-        canvas.addEventListener('mouseup', upHandle);
+    handlePointerEnd(event, cancelled) {
+        if (!this.pointers.has(event.pointerId))
+            return;
+        let pos = this.localPos(event);
+        this.pointers.delete(event.pointerId);
+        if (this.mode === 'draw' && event.pointerId === this.drawPointerId) {
+            if (cancelled) {
+                this.cancelVectorDraw();
+            }
+            else {
+                let end = pos.minus(this.camera.position);
+                this.emit({
+                    newProjectileArrow: { start: this.drawStart, delta: end.minus(this.drawStart) }
+                });
+                this.drawPointerId = null;
+                this.drawStart = null;
+            }
+        }
+        else if (this.mode === 'pan') {
+            this.endViewDrag();
+        }
+        // Don't let a leftover finger start drawing until everything is lifted.
+        this.mode = this.pointers.size === 0 ? 'idle' : 'wait';
+    }
+    beginViewDrag() {
+        this.mode = 'pan';
+        this.panStart = this.focus();
+        this.camera.delta = Vec_1.default();
+    }
+    endViewDrag() {
+        this.camera.position = this.camera.delta.plus(this.camera.position);
+        this.camera.delta = Vec_1.default();
+        this.panStart = null;
+    }
+    beginVectorDraw(pointerId, startVec) {
+        this.mode = 'draw';
+        this.drawPointerId = pointerId;
+        this.drawStart = startVec.minus(this.camera.position); // Correct for camera placement
+    }
+    cancelVectorDraw() {
+        this.drawPointerId = null;
+        this.drawStart = null;
+        this.emit({ inputArrow: null });
     }
 }
 exports.default = Input;
@@ -1947,7 +2006,7 @@ function init() {
     });
     let input = new Input_1.default(fg);
     input.subscribe((data) => {
-        if (data.inputArrow) {
+        if ('inputArrow' in data) {
             itemsToRenderStore.state.inputArrow = data.inputArrow;
             itemsToRenderStore.propagate();
         }

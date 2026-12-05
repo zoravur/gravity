@@ -88,7 +88,7 @@ function init() {
 
   let input = new Input(fg);
   input.subscribe((data: InputEvent) => {
-    if (data.inputArrow) {
+    if ('inputArrow' in data) {
       itemsToRenderStore.state.inputArrow = data.inputArrow;
       itemsToRenderStore.propagate();
     }
