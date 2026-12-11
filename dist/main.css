@@ -85,3 +85,13 @@ button {
     backdrop-filter: blur(5px);
 
 }
+
+/* Touch: let the canvas own all gestures, and stop the browser from
+   selecting/highlighting it or showing a long-press callout while dragging. */
+#graphics, #graphics canvas {
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+}
